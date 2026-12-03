@@ -619,10 +619,6 @@ function scorePage(page: GeoPage, category: string): number {
   return weight + size + landmarkBonus
 }
 
-/** Wikimedia отдаёт миниатюры с thumb.wikimedia.org; старый домен стабильнее. */
-function normalizeImageUrl(url: string): string {
-  return url.replace('https://thumb.wikimedia.org/', 'https://upload.wikimedia.org/')
-}
 
 async function fetchImages(
   pages: GeoPage[],
@@ -653,7 +649,9 @@ async function fetchImages(
 
       for (const page of Object.values(data.query?.pages ?? {})) {
         result.set(page.pageid, {
-          image: page.thumbnail?.source ? normalizeImageUrl(page.thumbnail.source) : undefined,
+          // thumb.wikimedia.org — рабочий домен миниатюр; upload.wikimedia.org
+          // для этих путей возвращает ошибку.
+          image: page.thumbnail?.source,
         })
       }
     })
@@ -689,7 +687,7 @@ async function fetchImagesByTitles(
 
       for (const page of Object.values(data.query?.pages ?? {})) {
         const source = page.thumbnail?.source
-        if (source) result.set(normalizeName(page.title), normalizeImageUrl(source))
+        if (source) result.set(normalizeName(page.title), source)
       }
     })
   )
@@ -714,16 +712,128 @@ async function enrichPlacesWithImages(
     fetchImagesByTitles(titles, signal),
     OSM_IMAGES_WAIT_MS
   ).catch(() => new Map<string, string>())
-  if (!images.size) return
 
   for (const place of pending) {
     const image = images.get(normalizeName(place.name))
     if (image) place.images = [image]
   }
+
+  // Fallback: для объектов без фото ищем по координатам (геопривязка Wikipedia).
+  // Это помогает, когда название в OSM/источнике не совпадает с заголовком статьи.
+  let unresolved = pending.filter((place) => place.images.length === 0).slice(0, 10)
+  if (unresolved.length) {
+    await Promise.all(unresolved.map(async (place) => {
+      try {
+        const data = await fetchWikipedia<{
+          query?: {
+            pages?: Record<string, {
+              title?: string
+              thumbnail?: { source?: string }
+              coordinates?: Array<{ lat: number; lon: number }>
+            }>
+          }
+        }>(
+          {
+            action: 'query',
+            generator: 'geosearch',
+            ggscoord: `${place.latitude}|${place.longitude}`,
+            ggsradius: '250',
+            ggslimit: '5',
+            prop: 'pageimages|coordinates',
+            colimit: 'max',
+            piprop: 'thumbnail',
+            pithumbsize: '640',
+            pilimit: '1',
+          },
+          signal
+        )
+        const candidates = Object.values(data.query?.pages ?? {})
+          .map((page) => {
+            const coord = page.coordinates?.[0]
+            const thumb = page.thumbnail?.source
+            if (!page.title || !coord || !thumb) return null
+            const dist = distanceMeters(place.latitude, place.longitude, coord.lat, coord.lon)
+            const sim = nameSimilarity(place.name, page.title)
+            return { title: page.title, thumb, dist, sim }
+          })
+          .filter((c): c is { title: string; thumb: string; dist: number; sim: number } => c !== null)
+          .sort((a, b) => a.dist - b.dist)
+
+        const picked =
+          candidates.find((c) => c.dist <= 120 && c.sim >= 0.25) ||
+          candidates.find((c) => c.dist <= 250 && c.sim >= 0.5) ||
+          candidates.find((c) => c.dist <= 80) ||
+          null
+        if (picked) place.images = [picked.thumb]
+      } catch {
+        // ignore
+      }
+    }))
+  }
+
+  // Последний fallback: поиск по названию, если координатный матч не найден.
+  unresolved = pending.filter((place) => place.images.length === 0).slice(0, 8)
+  if (!unresolved.length) return
+  await Promise.all(unresolved.map(async (place) => {
+    try {
+      const data = await fetchWikipedia<{
+        query?: {
+          pages?: Record<string, { thumbnail?: { source?: string } }>
+        }
+      }>(
+        {
+          action: 'query',
+          generator: 'search',
+          gsrsearch: place.name,
+          gsrlimit: '1',
+          gsrnamespace: '0',
+          prop: 'pageimages',
+          piprop: 'thumbnail',
+          pithumbsize: '640',
+        },
+        signal
+      )
+      const thumb = Object.values(data.query?.pages ?? {})[0]?.thumbnail?.source
+      if (thumb) place.images = [thumb]
+    } catch {
+      // ignore
+    }
+  }))
 }
 
 function normalizeName(name: string): string {
-  return name.toLowerCase().replace(/\s+/g, ' ').trim()
+  return name
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/["'`«»]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function distanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (v: number) => (v * Math.PI) / 180
+  const R = 6371000
+  const dLat = toRad(lat2 - lat1)
+  const dLon = toRad(lon2 - lon1)
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2)
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+
+function nameSimilarity(a: string, b: string): number {
+  const na = normalizeName(a)
+  const nb = normalizeName(b)
+  if (!na || !nb) return 0
+  if (na === nb) return 1
+  if (na.includes(nb) || nb.includes(na)) return 0.85
+  const ta = new Set(na.split(' ').filter((t) => t.length > 2))
+  const tb = new Set(nb.split(' ').filter((t) => t.length > 2))
+  if (!ta.size || !tb.size) return 0
+  let common = 0
+  for (const t of ta) if (tb.has(t)) common += 1
+  return common / Math.max(ta.size, tb.size)
 }
 
 function nominatimCategory(item: NominatimPlace): string | null {
@@ -880,7 +990,7 @@ function overpassPlaces(elements: OverpassElement[]): Place[] {
           latitude: latitude as number,
           longitude: longitude as number,
           category,
-          images: image && /^https?:\/\//.test(image) ? [normalizeImageUrl(image)] : [],
+          images: image && /^https?:\/\//.test(image) ? [image] : [],
         },
         score,
       })
