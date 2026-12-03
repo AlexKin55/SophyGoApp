@@ -1,0 +1,37 @@
+services:
+  sophygo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # telegram or max - baked into backend binary
+        API_KIND: ${API_KIND:-telegram}
+    image: sophygo:${IMAGE_TAG:-latest}
+    container_name: sophygo
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      HTTP_ADDR: 0.0.0.0:8080
+      STATIC_DIR: /app/static
+      EVENTS_FILE: /app/data/events.jsonl
+      CLIENT_LOG_FILE: /app/data/frontend-client.log
+      LOG_FILE: ""
+      LOGGING_ENABLED: ${LOGGING_ENABLED:-true}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      DEV_AUTH_USER_ID: "0"
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${APP_PORT:-8080}:8080"
+    volumes:
+      - sophygo-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  sophygo-data:

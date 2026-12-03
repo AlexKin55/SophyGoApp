@@ -6,3 +6,7 @@ backend/.env
 backend/data/
 scripts/.run/
 __pycache__/
+
+# Docker deployment
+.env.production
+.env.*.production

@@ -57,6 +57,22 @@ type createSessionResponse struct {
 	User              events.TelegramUser `json:"user"`
 }
 
+type locationRequestResponse struct {
+	RequestID string               `json:"requestId"`
+	Status    guide.LocationStatus `json:"status"`
+	ExpiresAt time.Time            `json:"expiresAt"`
+	Error     string               `json:"error,omitempty"`
+}
+
+type locationStatusResponse struct {
+	RequestID string               `json:"requestId"`
+	Status    guide.LocationStatus `json:"status"`
+	Latitude  float64              `json:"latitude,omitempty"`
+	Longitude float64              `json:"longitude,omitempty"`
+	ExpiresAt time.Time            `json:"expiresAt"`
+	Error     string               `json:"error,omitempty"`
+}
+
 type placeOpenResponse struct {
 	ID         string    `json:"id"`
 	ReceivedAt time.Time `json:"receivedAt"`
@@ -709,6 +725,166 @@ func ensureSingleJSONValue(decoder *json.Decoder) error {
 		return fmt.Errorf("лишние данные после JSON")
 	}
 	return err
+}
+
+type maxWebhookUpdate struct {
+	UpdateType string `json:"update_type"`
+	Message    struct {
+		Sender struct {
+			UserID int64 `json:"user_id"`
+		} `json:"sender"`
+		Recipient struct {
+			UserID int64 `json:"user_id"`
+		} `json:"recipient"`
+		Body struct {
+			Attachments []json.RawMessage `json:"attachments"`
+		} `json:"body"`
+	} `json:"message"`
+}
+
+func (s *Server) handleLocationRequest(w http.ResponseWriter, r *http.Request) {
+	initData, ok := s.requireMessenger(w, r)
+	if !ok {
+		return
+	}
+	if s.location == nil {
+		writeError(w, http.StatusServiceUnavailable, "запрос геолокации недоступен")
+		return
+	}
+
+	sessionID := strings.TrimSpace(r.Header.Get("X-Session-Id"))
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	}
+
+	req, err := s.location.Create(r.Context(), initData.User.ID, sessionID)
+	if err != nil {
+		status := http.StatusBadGateway
+		msg := "не удалось запросить геолокацию"
+		switch {
+		case errors.Is(err, guide.ErrLocationNotConfigured):
+			status = http.StatusServiceUnavailable
+			msg = "MAX Bot API не настроен"
+		default:
+			s.logger.Warn("location request failed", "error", err, "user_id", initData.User.ID)
+		}
+		if req != nil {
+			writeJSON(w, status, locationRequestResponse{
+				RequestID: req.ID,
+				Status:    req.Status,
+				ExpiresAt: req.ExpiresAt,
+				Error:     msg,
+			})
+			return
+		}
+		writeError(w, status, msg)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, locationRequestResponse{
+		RequestID: req.ID,
+		Status:    req.Status,
+		ExpiresAt: req.ExpiresAt,
+	})
+}
+
+func (s *Server) handleLocationStatus(w http.ResponseWriter, r *http.Request) {
+	initData, ok := s.requireMessenger(w, r)
+	if !ok {
+		return
+	}
+	if s.location == nil {
+		writeError(w, http.StatusServiceUnavailable, "запрос геолокации недоступен")
+		return
+	}
+
+	requestID := chi.URLParam(r, "requestID")
+	req, err := s.location.Get(requestID, initData.User.ID)
+	if err != nil {
+		switch {
+		case errors.Is(err, guide.ErrLocationRequestNotFound):
+			writeError(w, http.StatusNotFound, "запрос геолокации не найден")
+		case errors.Is(err, guide.ErrLocationForbidden):
+			writeError(w, http.StatusForbidden, "запрос геолокации принадлежит другому пользователю")
+		default:
+			s.logger.Error("location status failed", "error", err, "request_id", requestID)
+			writeError(w, http.StatusInternalServerError, "не удалось получить статус геолокации")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, locationStatusResponse{
+		RequestID: req.ID,
+		Status:    req.Status,
+		Latitude:  req.Latitude,
+		Longitude: req.Longitude,
+		ExpiresAt: req.ExpiresAt,
+		Error:     req.Error,
+	})
+}
+
+func (s *Server) handleMaxWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.location == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
+	var update maxWebhookUpdate
+	if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+		s.logger.Warn("max webhook decode failed", "error", err)
+		writeError(w, http.StatusBadRequest, "некорректный webhook")
+		return
+	}
+
+	if update.UpdateType != "message_created" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	userID := update.Message.Sender.UserID
+	if userID == 0 {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	for _, raw := range update.Message.Body.Attachments {
+		var att struct {
+			Type      string   `json:"type"`
+			Latitude  *float64 `json:"latitude"`
+			Longitude *float64 `json:"longitude"`
+			Payload   struct {
+				Latitude  *float64 `json:"latitude"`
+				Longitude *float64 `json:"longitude"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(raw, &att); err != nil {
+			continue
+		}
+		if att.Type != "location" {
+			continue
+		}
+		lat, lon, ok := extractLocation(att.Latitude, att.Longitude, att.Payload.Latitude, att.Payload.Longitude)
+		if !ok {
+			continue
+		}
+		if s.location.ResolveByUser(userID, lat, lon) {
+			s.logger.Info("max location received", "user_id", userID, "latitude", lat, "longitude", lon)
+		}
+		break
+	}
+
+	w.WriteHeader(http.StatusOK)
+}
+
+func extractLocation(lat1, lon1, lat2, lon2 *float64) (float64, float64, bool) {
+	if lat1 != nil && lon1 != nil {
+		return *lat1, *lon1, true
+	}
+	if lat2 != nil && lon2 != nil {
+		return *lat2, *lon2, true
+	}
+	return 0, 0, false
 }
 
 func clientIP(r *http.Request) string {

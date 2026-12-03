@@ -5,8 +5,9 @@
 .idea
 .vscode
 
-# backend/.env и SophyGoContainer/key.json намеренно НЕ исключаются:
-# по требованию они копируются в образ для запуска через start_services.py.
+# Секреты не должны попадать в образ/контекст сборки.
+backend/.env
+SophyGoContainer/key.json
 
 # Runtime-данные и локальные артефакты
 backend/data/
@@ -23,3 +24,5 @@ scripts/.run/
 **/__pycache__/
 **/*.pyc
 .DS_Store
+.env.production
+.env.*.production

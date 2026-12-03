@@ -10,7 +10,8 @@ import type { Place } from './places/places'
 import { GuideDialog } from './components/GuideDialog'
 import { PlacePhotoCarousel } from './components/PlacePhotoCarousel'
 import { useGuideSession } from './guide/useGuideSession'
-import { photoProxyUrl } from './places/photoProxy'
+import { getMessengerKind } from './platform/messenger'
+import { requestMaxLocation, getMaxLocationStatus } from './api/location'
 import { env } from './config/env'
 import { logger } from './config/logger'
 
@@ -105,10 +106,16 @@ function App() {
   const [placesLoading, setPlacesLoading] = useState(false)
   const [placesError, setPlacesError] = useState<string | null>(null)
   const [markerScale, setMarkerScale] = useState(env.map.markerScale)
+  const [manualPosition, setManualPosition] = useState<{ latitude: number; longitude: number; accuracy: number; timestamp: number } | null>(null)
+  const [locationBusy, setLocationBusy] = useState(false)
+  const [locationError, setLocationError] = useState<string | null>(null)
 
   const guide = useGuideSession()
   const handleGuidePlaceOpen = guide.handlePlaceOpen
-  const { position, error, errorCode, retry } = useGeolocation()
+  const { position: geoPosition, error: geoError, errorCode, retry } = useGeolocation()
+  const position = manualPosition ?? geoPosition
+  const messengerKind = getMessengerKind()
+  const error = messengerKind === 'max' ? locationError : (geoError ?? locationError)
 
   const selectedPlaceId = selectedPlace?.id ?? null
 
@@ -179,6 +186,41 @@ function App() {
     }
     setIsExpanded(true)
   }
+
+  const handleWhereAmI = useCallback(async () => {
+    if (locationBusy) return
+    setLocationError(null)
+    setLocationBusy(true)
+    try {
+      const req = await requestMaxLocation()
+      let result = req
+      for (let i = 0; i < 60; i++) { // ~2 минуты при 2s
+        if (result.status === 'received' && typeof result.latitude === 'number' && typeof result.longitude === 'number') {
+          const next = {
+            latitude: result.latitude,
+            longitude: result.longitude,
+            accuracy: 30,
+            timestamp: Date.now(),
+          }
+          setManualPosition(next)
+          mapInstance.current?.panTo([next.latitude, next.longitude])
+          setLocationError(null)
+          return
+        }
+        if (result.status === 'failed' || result.status === 'expired') {
+          throw new Error(result.error || 'Не удалось получить геолокацию')
+        }
+        await new Promise((r) => setTimeout(r, 2000))
+        result = await getMaxLocationStatus(req.requestId)
+      }
+      throw new Error('Время ожидания геолокации истекло. Нажмите «Где Я» ещё раз и отправьте геопозицию в чате MAX.')
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Не удалось получить геолокацию'
+      setLocationError(message)
+    } finally {
+      setLocationBusy(false)
+    }
+  }, [locationBusy])
 
   /**
    * Загружает до 30 самых значимых объектов в текущих границах карты.
@@ -322,7 +364,8 @@ function App() {
       markerElement.style.overflow = 'hidden'
 
       const showEmojiFallback = () => {
-        markerElement.replaceChildren()
+        // textContent поддерживается всеми WebView, в отличие от replaceChildren.
+        markerElement.textContent = ''
         markerElement.style.background = color
         markerElement.style.display = 'flex'
         markerElement.style.alignItems = 'center'
@@ -343,17 +386,7 @@ function App() {
         image.style.height = '100%'
         image.style.objectFit = 'cover'
         image.style.display = 'block'
-        let proxyTried = false
-        image.onerror = () => {
-          // В MAX пробуем прокси; в Telegram прокси не используется.
-          const proxy = proxyTried ? null : photoProxyUrl(photo)
-          if (proxy) {
-            proxyTried = true
-            image.src = proxy
-            return
-          }
-          showEmojiFallback()
-        }
+        image.onerror = showEmojiFallback
         markerElement.appendChild(image)
       } else {
         showEmojiFallback()
@@ -424,6 +457,17 @@ function App() {
     updateUserMarker()
   }, [updateUserMarker])
 
+  const geolocationHint =
+    messengerKind === 'telegram'
+      ? 'iPhone: Настройки → Telegram → Геопозиция. Android: Настройки → Приложения → Telegram → Разрешения.'
+      : 'Разрешите доступ к геопозиции в настройках браузера для этого сайта.'
+  const microphoneHint =
+    messengerKind === 'max'
+      ? 'Нажмите «Повторить»: MAX покажет запрос доступа. Если раздела нет — MAX → Настройки → Безопасность → Мини-приложения.'
+      : messengerKind === 'telegram'
+        ? 'iPhone: Настройки → Telegram → Микрофон. Android: Настройки → Приложения → Telegram → Разрешения → Микрофон.'
+        : 'Разрешите доступ к микрофону в настройках браузера для этого сайта.'
+
   return (
     <div className="app">
       <div className="map-pane">
@@ -458,15 +502,15 @@ function App() {
             <div className="geo-notice" role="status">
               <div className="geo-notice-text">
                 <span>{error}</span>
-                {errorCode === 'permission-denied' && (
-                  <span className="geo-notice-hint">
-                    iPhone: Настройки → Telegram → Геопозиция. Android: Настройки → Приложения → Telegram → Разрешения.
-                  </span>
+                {messengerKind !== 'max' && errorCode === 'permission-denied' && (
+                  <span className="geo-notice-hint">{geolocationHint}</span>
                 )}
               </div>
-              <button type="button" className="geo-notice-retry" onClick={retry}>
-                Повторить
-              </button>
+              {messengerKind !== 'max' && (
+                <button type="button" className="geo-notice-retry" onClick={retry}>
+                  Повторить
+                </button>
+              )}
             </div>
           )}
 
@@ -475,9 +519,7 @@ function App() {
               <div className="geo-notice-text">
                 <span>{guide.micError}</span>
                 {guide.micErrorCode === 'permission-denied' && (
-                  <span className="geo-notice-hint">
-                    iPhone: Настройки → Telegram → Микрофон. Android: Настройки → Приложения → Telegram → Разрешения → Микрофон.
-                  </span>
+                  <span className="geo-notice-hint">{microphoneHint}</span>
                 )}
               </div>
               <button type="button" className="geo-notice-retry" onClick={guide.retryMicrophone}>
@@ -536,10 +578,12 @@ function App() {
             <GuideDialog
               active={guideActive}
               busy={guideBusy}
-              error={guide.error}
+              error={guide.micError ?? guide.error}
               transcript={guide.transcript}
               userTranscript={guide.userTranscript}
               onToggleTalk={handleToggleTalk}
+              onWhereAmI={messengerKind === 'max' ? handleWhereAmI : undefined}
+              whereAmIBusy={locationBusy}
             />
           </div>
         </div>

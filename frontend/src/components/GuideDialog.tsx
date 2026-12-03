@@ -7,6 +7,8 @@ interface GuideDialogProps {
   transcript: string
   userTranscript: string
   onToggleTalk: () => void
+  onWhereAmI?: () => void
+  whereAmIBusy?: boolean
 }
 
 export function GuideDialog({
@@ -16,6 +18,8 @@ export function GuideDialog({
   transcript,
   userTranscript,
   onToggleTalk,
+  onWhereAmI,
+  whereAmIBusy,
 }: GuideDialogProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
@@ -27,14 +31,26 @@ export function GuideDialog({
 
   return (
     <div className="guide-dialog">
-      <button
-        className={`guide-talk ${active ? 'guide-talk-active' : ''}`}
-        type="button"
-        onClick={onToggleTalk}
-        disabled={busy}
-      >
-        {active ? 'Помолчим' : 'Поговорим'}
-      </button>
+      <div className="guide-actions">
+        {onWhereAmI && (
+          <button
+            className="guide-whereami"
+            type="button"
+            onClick={onWhereAmI}
+            disabled={whereAmIBusy}
+          >
+            {whereAmIBusy ? 'Ищу…' : 'Где Я'}
+          </button>
+        )}
+        <button
+          className={`guide-talk ${active ? 'guide-talk-active' : ''}`}
+          type="button"
+          onClick={onToggleTalk}
+          disabled={busy}
+        >
+          {active ? 'Помолчим' : 'Поговорим'}
+        </button>
+      </div>
 
       <div className="guide-dialog-messages">
         {!hasMessages && !error && (

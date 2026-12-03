@@ -3,6 +3,7 @@
 package main
 
 import (
+	"time"
 	"context"
 	"errors"
 	"fmt"
@@ -103,6 +104,15 @@ func run(logger *slog.Logger, cfg config.Config) error {
 	guideManager := guide.NewManagerWithCleanup(cfg.SessionTTL, cfg.RealtimeTokenTTL, cfg.GuideCleanupInterval)
 	defer guideManager.Close()
 
+	var locationManager *guide.LocationManager
+	if strings.EqualFold(strings.TrimSpace(apiKind), "max") || strings.EqualFold(strings.TrimSpace(os.Getenv("MESSENGER_API")), "max") {
+		botAPI := max.NewBotAPIClient(cfg.MaxBotToken)
+		locationManager = guide.NewLocationManager(5*time.Minute, botAPI)
+		if !botAPI.Configured() {
+			logger.Warn("MAX_BOT_TOKEN не задан: кнопка \"Где Я\" недоступна")
+		}
+	}
+
 	var clientLogWriter *clientlog.Writer
 	if cfg.LoggingEnabled {
 		clientLogWriter, err = clientlog.Open(cfg.ClientLogFile)
@@ -168,6 +178,7 @@ func run(logger *slog.Logger, cfg config.Config) error {
 		Handler: httpapi.New(httpapi.Deps{
 			Store:                  store,
 			Guide:                  guideManager,
+			Location:               locationManager,
 			Messenger:              verifier,
 			Realtime:               realtimeConfig,
 			Logger:                 logger,

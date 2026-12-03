@@ -458,10 +458,33 @@ body,
   gap: 8px;
 }
 
+.guide-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.guide-whereami {
+  flex: 1 1 0;
+  border: 1px solid #d1d5db;
+  border-radius: 12px;
+  background: #fff;
+  color: #111827;
+  padding: 10px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.guide-whereami:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* «Поговорим» / «Помолчим» — управление общением с Гидом. */
 .guide-talk {
-  flex: 0 0 auto;
-  width: 100%;
+  flex: 1 1 0;
   border: none;
   border-radius: 12px;
   background: #f97316;
@@ -470,6 +493,10 @@ body,
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.guide-actions .guide-talk {
+  flex: 0 1 50%;
 }
 
 .guide-talk-active {

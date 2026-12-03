@@ -26,6 +26,7 @@ const (
 type Deps struct {
 	Store         *events.Store
 	Guide         *guide.Manager
+	Location      *guide.LocationManager
 	Messenger     messenger.Verifier
 	Realtime      realtime.Config
 	Logger        *slog.Logger
@@ -54,6 +55,7 @@ type Deps struct {
 type Server struct {
 	store              *events.Store
 	guide              *guide.Manager
+	location           *guide.LocationManager
 	messenger          messenger.Verifier
 	realtime           realtime.Config
 	logger             *slog.Logger
@@ -96,6 +98,7 @@ func New(deps Deps) *Server {
 	server := &Server{
 		store:              deps.Store,
 		guide:              deps.Guide,
+		location:           deps.Location,
 		messenger:          deps.Messenger,
 		realtime:           deps.Realtime,
 		logger:             deps.Logger,
@@ -183,6 +186,9 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/api/v1/events", s.handleRecentEvents)
 		r.Get("/api/v1/wiki/proxy", s.handleWikiProxy)
 		r.Post("/api/v1/wiki/proxy", s.handleWikiProxy)
+		r.Post("/api/v1/location/request", s.handleLocationRequest)
+		r.Get("/api/v1/location/status/{requestID}", s.handleLocationStatus)
+		r.Post("/api/v1/max/webhook", s.handleMaxWebhook)
 		r.Post("/api/v1/client-logs", s.handleClientLogs)
 	})
 
