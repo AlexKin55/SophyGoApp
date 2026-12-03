@@ -13,8 +13,6 @@ export class RealtimeAudio {
   private outputRate = env.audio.defaultSampleRate
 
   private playbackContext: AudioContext | null = null
-  private playbackDestination: MediaStreamAudioDestinationNode | null = null
-  private playbackElement: HTMLAudioElement | null = null
   private activeSources = new Set<AudioBufferSourceNode>()
   private nextStartTime = 0
 
@@ -40,29 +38,8 @@ export class RealtimeAudio {
     if (!this.playbackContext) {
       this.playbackContext = createAudioContext(this.outputRate)
     }
-    if (!this.playbackDestination) {
-      this.playbackDestination = this.playbackContext.createMediaStreamDestination()
-    }
-    if (!this.playbackElement) {
-      const el = document.createElement('audio')
-      el.autoplay = true
-      ;(el as any).playsInline = true
-      el.preload = 'auto'
-      // Громкость контролируем не элементом, а WebAudio графом; элемент нужен
-      // для стабильной маршрутизации на текущий output (Bluetooth/динамик).
-      el.srcObject = this.playbackDestination.stream
-      this.playbackElement = el
-    }
     if (this.playbackContext.state === 'suspended') {
       await this.playbackContext.resume()
-    }
-    if (this.playbackElement.srcObject !== this.playbackDestination.stream) {
-      this.playbackElement.srcObject = this.playbackDestination.stream
-    }
-    try {
-      await this.playbackElement.play()
-    } catch {
-      // Автозапуск может быть заблокирован до жеста; следующий ensurePlayback попробует снова.
     }
   }
 
@@ -89,7 +66,7 @@ export class RealtimeAudio {
 
     const source = context.createBufferSource()
     source.buffer = buffer
-    source.connect(this.playbackDestination ?? context.destination)
+    source.connect(context.destination)
 
     const startAt = Math.max(context.currentTime, this.nextStartTime)
     source.start(startAt)
@@ -214,12 +191,6 @@ export class RealtimeAudio {
   dispose(): void {
     this.stopPlayback()
     this.stopCapture()
-    if (this.playbackElement) {
-      try { this.playbackElement.pause() } catch {}
-      this.playbackElement.srcObject = null
-      this.playbackElement = null
-    }
-    this.playbackDestination = null
     if (this.playbackContext) {
       void this.playbackContext.close()
       this.playbackContext = null
