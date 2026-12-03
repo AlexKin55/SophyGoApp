@@ -862,6 +862,7 @@ func (s *Server) handleMaxWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if update.UpdateType != "message_created" {
+		s.logger.Info("max webhook ignored", "update_type", update.UpdateType)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -872,6 +873,7 @@ func (s *Server) handleMaxWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	resolved := false
 	for _, raw := range update.Message.Body.Attachments {
 		var att struct {
 			Type      string   `json:"type"`
@@ -883,6 +885,7 @@ func (s *Server) handleMaxWebhook(w http.ResponseWriter, r *http.Request) {
 			} `json:"payload"`
 		}
 		if err := json.Unmarshal(raw, &att); err != nil {
+			s.logger.Warn("max webhook attachment decode failed", "error", err, "user_id", userID)
 			continue
 		}
 		if att.Type != "location" {
@@ -890,12 +893,24 @@ func (s *Server) handleMaxWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		lat, lon, ok := extractLocation(att.Latitude, att.Longitude, att.Payload.Latitude, att.Payload.Longitude)
 		if !ok {
+			s.logger.Warn("max webhook location attachment missing coords", "user_id", userID)
 			continue
 		}
 		if s.location.ResolveByUser(userID, lat, lon) {
 			s.logger.Info("max location received", "user_id", userID, "latitude", lat, "longitude", lon)
+			resolved = true
 		}
 		break
+	}
+	if !resolved && len(update.Message.Body.Attachments) > 0 {
+		types := make([]string, 0, len(update.Message.Body.Attachments))
+		for _, raw := range update.Message.Body.Attachments {
+			var t struct { Type string `json:"type"` }
+			if err := json.Unmarshal(raw, &t); err == nil {
+				types = append(types, t.Type)
+			}
+		}
+		s.logger.Info("max webhook message_created no location resolved", "user_id", userID, "attachment_types", types)
 	}
 
 	w.WriteHeader(http.StatusOK)

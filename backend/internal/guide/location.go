@@ -50,6 +50,10 @@ type LocationManager struct {
 	requests map[string]*LocationRequest
 	// activeByUser хранит последний активный запрос пользователя.
 	activeByUser map[int64]string
+	// lastByUser хранит последнюю полученную геолокацию пользователя,
+	// даже если активного запроса уже нет (например, после перезапуска сервера
+	// или если пользователь нажал старую кнопку в чате).
+	lastByUser map[int64]*LocationRequest
 }
 
 func NewLocationManager(ttl time.Duration, sender LocationSender) *LocationManager {
@@ -61,6 +65,7 @@ func NewLocationManager(ttl time.Duration, sender LocationSender) *LocationManag
 		sender:       sender,
 		requests:     make(map[string]*LocationRequest),
 		activeByUser: make(map[int64]string),
+		lastByUser:   make(map[int64]*LocationRequest),
 	}
 	go m.cleanupLoop()
 	return m
@@ -175,45 +180,58 @@ func (m *LocationManager) Get(id string, userID int64) (*LocationRequest, error)
 func (m *LocationManager) GetActive(userID int64) (*LocationRequest, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	id, ok := m.activeByUser[userID]
-	if !ok {
-		return nil, false
-	}
-	req, exists := m.requests[id]
-	if !exists {
-		return nil, false
-	}
-	snapshot := *req
-	if time.Now().UTC().After(snapshot.ExpiresAt) {
-		if snapshot.Status == LocationPending || snapshot.Status == LocationSent {
-			snapshot.Status = LocationExpired
+	if id, ok := m.activeByUser[userID]; ok {
+		if req, exists := m.requests[id]; exists {
+			snapshot := *req
+			if time.Now().UTC().After(snapshot.ExpiresAt) {
+				if snapshot.Status == LocationPending || snapshot.Status == LocationSent {
+					snapshot.Status = LocationExpired
+				}
+			}
+			return &snapshot, true
 		}
-		return &snapshot, true
 	}
-	return &snapshot, true
+	if last, ok := m.lastByUser[userID]; ok {
+		snapshot := *last
+		if !time.Now().UTC().After(snapshot.ExpiresAt) {
+			return &snapshot, true
+		}
+	}
+	return nil, false
 }
 
 // ResolveByUser сохраняет координаты в последний активный запрос пользователя.
-// Возвращает true, если был активный запрос.
+// Если активного запроса нет, всё равно сохраняет последнюю известную позицию
+// по userID, чтобы мини-приложение могло открыть карту после возвращения из чата.
 func (m *LocationManager) ResolveByUser(userID int64, lat, lon float64) bool {
 	now := time.Now().UTC()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id, ok := m.activeByUser[userID]
-	if !ok {
-		return false
+	if ok {
+		if req, exists := m.requests[id]; exists {
+			if !now.After(req.ExpiresAt) && (req.Status == LocationPending || req.Status == LocationSent) {
+				req.Latitude = lat
+				req.Longitude = lon
+				req.Status = LocationReceived
+				req.UpdatedAt = now
+				snapshot := *req
+				m.lastByUser[userID] = &snapshot
+				return true
+			}
+		}
 	}
-	req, exists := m.requests[id]
-	if !exists {
-		delete(m.activeByUser, userID)
-		return false
+	// Нет активного запроса: сохраняем как последнюю известную позицию.
+	last := &LocationRequest{
+		ID:        fmt.Sprintf("last_%d", userID),
+		UserID:    userID,
+		Status:    LocationReceived,
+		Latitude:  lat,
+		Longitude: lon,
+		CreatedAt: now,
+		UpdatedAt: now,
+		ExpiresAt: now.Add(24 * time.Hour),
 	}
-	if now.After(req.ExpiresAt) || (req.Status != LocationPending && req.Status != LocationSent) {
-		return false
-	}
-	req.Latitude = lat
-	req.Longitude = lon
-	req.Status = LocationReceived
-	req.UpdatedAt = now
+	m.lastByUser[userID] = last
 	return true
 }
