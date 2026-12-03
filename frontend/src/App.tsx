@@ -100,6 +100,7 @@ function App() {
   const loadTimerRef = useRef<number | null>(null)
   const loadAbortRef = useRef<AbortController | null>(null)
   const placesRef = useRef<Place[]>([])
+  const pendingActiveLocationRef = useRef<{ latitude: number; longitude: number } | null>(null)
   const [isExpanded, setIsExpanded] = useState(false)
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null)
   const [places, setPlaces] = useState<Place[]>([])
@@ -313,6 +314,11 @@ function App() {
     map.on('moveend', handleMoveEnd)
 
     mapInstance.current = map
+    const pending = pendingActiveLocationRef.current
+    if (pending) {
+      map.setView([pending.latitude, pending.longitude], Math.max(env.map.zoom, 16), { animate: false })
+      pendingActiveLocationRef.current = null
+    }
     loadPlaces(0)
 
     return () => {
@@ -466,7 +472,12 @@ function App() {
     const applyLocation = (lat: number, lon: number) => {
       const next = { latitude: lat, longitude: lon, accuracy: 30, timestamp: Date.now() }
       setManualPosition(next)
-      mapInstance.current?.panTo([lat, lon])
+      const map = mapInstance.current
+      if (map) {
+        map.setView([lat, lon], Math.max(map.getZoom(), 16), { animate: false })
+      } else {
+        pendingActiveLocationRef.current = { latitude: lat, longitude: lon }
+      }
     }
 
     const syncActiveLocation = async () => {
