@@ -171,6 +171,28 @@ func (m *LocationManager) Get(id string, userID int64) (*LocationRequest, error)
 	return &snapshot, nil
 }
 
+// GetActive возвращает последний запрос пользователя (в т.ч. received), если он ещё не истёк.
+func (m *LocationManager) GetActive(userID int64) (*LocationRequest, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, ok := m.activeByUser[userID]
+	if !ok {
+		return nil, false
+	}
+	req, exists := m.requests[id]
+	if !exists {
+		return nil, false
+	}
+	snapshot := *req
+	if time.Now().UTC().After(snapshot.ExpiresAt) {
+		if snapshot.Status == LocationPending || snapshot.Status == LocationSent {
+			snapshot.Status = LocationExpired
+		}
+		return &snapshot, true
+	}
+	return &snapshot, true
+}
+
 // ResolveByUser сохраняет координаты в последний активный запрос пользователя.
 // Возвращает true, если был активный запрос.
 func (m *LocationManager) ResolveByUser(userID int64, lat, lon float64) bool {

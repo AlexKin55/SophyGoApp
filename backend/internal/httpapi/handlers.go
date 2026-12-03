@@ -823,6 +823,30 @@ func (s *Server) handleLocationStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleLocationActive(w http.ResponseWriter, r *http.Request) {
+	initData, ok := s.requireMessenger(w, r)
+	if !ok {
+		return
+	}
+	if s.location == nil {
+		writeError(w, http.StatusServiceUnavailable, "запрос геолокации недоступен")
+		return
+	}
+	req, ok := s.location.GetActive(initData.User.ID)
+	if !ok {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, locationStatusResponse{
+		RequestID: req.ID,
+		Status:    req.Status,
+		Latitude:  req.Latitude,
+		Longitude: req.Longitude,
+		ExpiresAt: req.ExpiresAt,
+		Error:     req.Error,
+	})
+}
+
 func (s *Server) handleMaxWebhook(w http.ResponseWriter, r *http.Request) {
 	if s.location == nil {
 		w.WriteHeader(http.StatusNoContent)

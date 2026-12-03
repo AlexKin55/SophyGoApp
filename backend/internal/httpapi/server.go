@@ -188,6 +188,7 @@ func (s *Server) Routes() http.Handler {
 		r.Post("/api/v1/wiki/proxy", s.handleWikiProxy)
 		r.Post("/api/v1/location/request", s.handleLocationRequest)
 		r.Get("/api/v1/location/status/{requestID}", s.handleLocationStatus)
+		r.Get("/api/v1/location/active", s.handleLocationActive)
 		r.Post("/api/v1/max/webhook", s.handleMaxWebhook)
 		r.Post("/api/v1/client-logs", s.handleClientLogs)
 	})

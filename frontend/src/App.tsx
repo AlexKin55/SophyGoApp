@@ -11,7 +11,7 @@ import { GuideDialog } from './components/GuideDialog'
 import { PlacePhotoCarousel } from './components/PlacePhotoCarousel'
 import { useGuideSession } from './guide/useGuideSession'
 import { getMessengerKind } from './platform/messenger'
-import { requestMaxLocation, getMaxLocationStatus } from './api/location'
+import { requestMaxLocation, getMaxLocationStatus, getActiveMaxLocation } from './api/location'
 import { env } from './config/env'
 import { logger } from './config/logger'
 
@@ -456,6 +456,45 @@ function App() {
   useEffect(() => {
     updateUserMarker()
   }, [updateUserMarker])
+
+  // После возврата из чата MAX мини-приложение может переоткрываться.
+  // Забираем последнюю полученную геолокацию и центрируем карту.
+  useEffect(() => {
+    if (messengerKind !== 'max') return
+
+    let cancelled = false
+    const applyLocation = (lat: number, lon: number) => {
+      const next = { latitude: lat, longitude: lon, accuracy: 30, timestamp: Date.now() }
+      setManualPosition(next)
+      mapInstance.current?.panTo([lat, lon])
+    }
+
+    const syncActiveLocation = async () => {
+      try {
+        const active = await getActiveMaxLocation()
+        if (cancelled || !active) return
+        if (active.status === 'received' && typeof active.latitude === 'number' && typeof active.longitude === 'number') {
+          applyLocation(active.latitude, active.longitude)
+        }
+      } catch {
+        // Игнорируем: это фоновая синхронизация при открытии/возврате в Mini App.
+      }
+    }
+
+    void syncActiveLocation()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncActiveLocation()
+    }
+    const onFocus = () => { void syncActiveLocation() }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisible)
+
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [messengerKind])
 
   const geolocationHint =
     messengerKind === 'telegram'

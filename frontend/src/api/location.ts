@@ -45,3 +45,16 @@ export async function getMaxLocationStatus(requestId: string): Promise<LocationR
   }
   return body as LocationRequestResult
 }
+
+export async function getActiveMaxLocation(): Promise<LocationRequestResult | null> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/location/active`, {
+    headers: initDataHeaders(),
+    signal: AbortSignal.timeout(env.apiRequestTimeoutMs),
+  })
+  if (response.status === 204) return null
+  const body = await response.json().catch(() => ({} as any))
+  if (!response.ok) {
+    throw new Error(body?.error || `Не удалось получить геолокацию (${response.status})`)
+  }
+  return body as LocationRequestResult
+}
