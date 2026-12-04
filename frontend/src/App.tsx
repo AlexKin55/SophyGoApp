@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { useGeolocation } from './geolocation/useGeolocation'
@@ -7,6 +7,7 @@ import { fetchTopPlaces } from './places/fetchTopPlaces'
 import { fetchPlacePhotos } from './places/fetchPlacePhotos'
 import { fetchMarkerScale } from './api/config'
 import type { Place } from './places/places'
+import type { MapBounds } from './places/fetchTopPlaces'
 import { GuideDialog } from './components/GuideDialog'
 import { PlacePhotoCarousel } from './components/PlacePhotoCarousel'
 import { useGuideSession } from './guide/useGuideSession'
@@ -99,11 +100,12 @@ function App() {
   const placeMarkerRefs = useRef<Map<string, L.Marker>>(new Map())
   const loadTimerRef = useRef<number | null>(null)
   const loadAbortRef = useRef<AbortController | null>(null)
-  const placesRef = useRef<Place[]>([])
+  const allPlacesRef = useRef<Place[]>([])
   const pendingActiveLocationRef = useRef<{ latitude: number; longitude: number } | null>(null)
   const [isExpanded, setIsExpanded] = useState(false)
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null)
-  const [places, setPlaces] = useState<Place[]>([])
+  const [allPlaces, setAllPlaces] = useState<Place[]>([])
+  const [currentBounds, setCurrentBounds] = useState<MapBounds | null>(null)
   const [placesLoading, setPlacesLoading] = useState(false)
   const [placesError, setPlacesError] = useState<string | null>(null)
   const [markerScale, setMarkerScale] = useState(env.map.markerScale)
@@ -125,14 +127,25 @@ function App() {
   }, [])
 
   useEffect(() => {
-    placesRef.current = places
-  }, [places])
+    allPlacesRef.current = allPlaces
+  }, [allPlaces])
+
+  const placesInBounds = useMemo(() => {
+    if (!currentBounds) return []
+    return allPlaces.filter(
+      (p) =>
+        p.latitude >= currentBounds.south &&
+        p.latitude <= currentBounds.north &&
+        p.longitude >= currentBounds.west &&
+        p.longitude <= currentBounds.east
+    )
+  }, [allPlaces, currentBounds])
 
   // При выборе объекта догружаем дополнительные фото (до шести).
   // Первое фото из списка уже показано, остальные появятся по мере загрузки.
   useEffect(() => {
     if (!selectedPlaceId) return
-    const place = placesRef.current.find((item) => item.id === selectedPlaceId)
+    const place = allPlacesRef.current.find((item: Place) => item.id === selectedPlaceId)
     if (!place) return
 
     const controller = new AbortController()
@@ -224,8 +237,9 @@ function App() {
   }, [locationBusy])
 
   /**
-   * Загружает до 30 самых значимых объектов в текущих границах карты.
-   * Вызовы дебаунсятся, предыдущий запрос отменяется.
+   * Загружает достопримечательности инкрементально: по 10 штук за раз.
+   * При движении карте маркеры, оставшиеся внутри новых границ, сохраняются,
+   * а для освободившихся/новых зон дозапрашиваются отсутствующие объекты.
    */
   const loadPlaces = useCallback((delay: number) => {
     if (loadTimerRef.current !== null) {
@@ -242,30 +256,52 @@ function App() {
       const controller = new AbortController()
       loadAbortRef.current = controller
 
-      const bounds = map.getBounds()
+      const newBounds: MapBounds = {
+        south: map.getBounds().getSouth(),
+        west: map.getBounds().getWest(),
+        north: map.getBounds().getNorth(),
+        east: map.getBounds().getEast(),
+      }
+      setCurrentBounds(newBounds)
       setPlacesLoading(true)
       setPlacesError(null)
 
-      fetchTopPlaces(
-        {
-          south: bounds.getSouth(),
-          west: bounds.getWest(),
-          north: bounds.getNorth(),
-          east: bounds.getEast(),
-        },
-        controller.signal
-      )
-        .then((fetched) => {
-          if (!controller.signal.aborted) setPlaces(fetched)
-        })
-        .catch((err: unknown) => {
+      const inBounds = (p: Place) =>
+        p.latitude >= newBounds.south &&
+        p.latitude <= newBounds.north &&
+        p.longitude >= newBounds.west &&
+        p.longitude <= newBounds.east
+
+      const alreadyLoaded = allPlacesRef.current.filter(inBounds)
+
+      const fetchMore = async () => {
+        // Если в текущих границах меньше 10 объектов — дозапрашиваем недостающие.
+        const need = Math.max(0, 10 - alreadyLoaded.length)
+        if (need === 0) {
+          if (!controller.signal.aborted) setPlacesLoading(false)
+          return
+        }
+
+        try {
+          const fetched = await fetchTopPlaces(newBounds, controller.signal, need)
+          const newOnes = fetched.filter(
+            (f) => !allPlacesRef.current.some((a) => a.id === f.id)
+          )
+          if (!controller.signal.aborted && newOnes.length) {
+            setAllPlaces((prev) => [...prev, ...newOnes])
+          }
+        } catch (err: unknown) {
           if (controller.signal.aborted) return
           logger.error('не удалось загрузить объекты', { error: String(err) })
-          setPlacesError('Не удалось загрузить объекты. Подвиньте карту, чтобы повторить.')
-        })
-        .finally(() => {
+          setPlacesError(
+            'Не удалось загрузить объекты. Подвиньте карту, чтобы повторить.'
+          )
+        } finally {
           if (!controller.signal.aborted) setPlacesLoading(false)
-        })
+        }
+      }
+
+      void fetchMore()
     }, delay)
   }, [])
 
@@ -347,7 +383,7 @@ function App() {
     placeMarkerRefs.current.forEach((m) => map.removeLayer(m))
     placeMarkerRefs.current.clear()
 
-    places.forEach((place) => {
+    placesInBounds.forEach((place) => {
       const marker = L.marker([place.latitude, place.longitude], {
         title: place.name,
         alt: place.name,
@@ -421,7 +457,7 @@ function App() {
       marker.addTo(map)
       placeMarkerRefs.current.set(place.id, marker)
     })
-  }, [places, handleGuidePlaceOpen, markerScale])
+  }, [placesInBounds, handleGuidePlaceOpen, markerScale])
 
   useEffect(() => {
     renderPlaceMarkers()

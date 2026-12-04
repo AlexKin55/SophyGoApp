@@ -1147,11 +1147,12 @@ async function fetchOsmParks(
  */
 export async function fetchTopPlaces(
   bounds: MapBounds,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  limit: number = 10
 ): Promise<Place[]> {
   const clamped = clampBounds(bounds)
   const cached = readCache(clamped)
-  if (cached) return cached.places
+  if (cached) return cached.places.slice(0, limit)
 
   const osmController = new AbortController()
   const wikiController = new AbortController()
@@ -1170,9 +1171,10 @@ export async function fetchTopPlaces(
 
     if (places.length) {
       osmController.abort()
-      writeCache(clamped, places)
-      writeStoredPlaces(places)
-      return places
+      const limited = places.slice(0, limit)
+      writeCache(clamped, limited)
+      writeStoredPlaces(limited)
+      return limited
     }
   } catch (err) {
     wikiController.abort()
@@ -1195,16 +1197,17 @@ export async function fetchTopPlaces(
 
   if (osmPlaces.length) {
     await enrichPlacesWithImages(osmPlaces, osmController.signal).catch(() => {})
-    writeCache(clamped, osmPlaces)
-    writeStoredPlaces(osmPlaces)
-    return osmPlaces
+    const limited = osmPlaces.slice(0, limit)
+    writeCache(clamped, limited)
+    writeStoredPlaces(limited)
+    return limited
   }
 
   const stale = peekCache(clamped)
-  if (stale) return stale.places
+  if (stale) return stale.places.slice(0, limit)
 
   const stored = readStoredPlaces(clamped)
-  if (stored.length) return stored
+  if (stored.length) return stored.slice(0, limit)
 
   throw new Error('Не удалось загрузить объекты')
 }
